@@ -61,8 +61,16 @@ from app.routers import config as config_router
 from app.routers import health as health_router
 from app.services.gemini_tts_service import GeminiTTSService
 from app.services.llm_adapter import llm_adapter
-from app.services.stt_service import OpenAISTTService, WhisperSTTService
-from app.services.tts_service import KokoroTTSService, OpenAITTSService
+from app.services.stt_service import (
+    OpenAICompatibleSTTService,
+    OpenAISTTService,
+    WhisperSTTService,
+)
+from app.services.tts_service import (
+    KokoroTTSService,
+    OpenAICompatibleTTSService,
+    OpenAITTSService,
+)
 
 
 def _run_migrations() -> None:
@@ -111,6 +119,17 @@ async def lifespan(app: FastAPI):  # noqa: ANN201
             male_voice=settings.GEMINI_TTS_MALE_VOICE,
             timeout=settings.GEMINI_TTS_TIMEOUT_SECONDS,
         )
+    elif settings.TTS_PROVIDER == "openai_compatible":
+        app.state.tts_service = OpenAICompatibleTTSService(
+            base_url=settings.OPENAI_COMPATIBLE_TTS_BASE_URL,
+            api_key=settings.OPENAI_COMPATIBLE_TTS_API_KEY,
+            model=settings.OPENAI_COMPATIBLE_TTS_MODEL,
+            voice=settings.OPENAI_COMPATIBLE_TTS_VOICE,
+            female_voice=settings.OPENAI_COMPATIBLE_TTS_FEMALE_VOICE,
+            male_voice=settings.OPENAI_COMPATIBLE_TTS_MALE_VOICE,
+            speed=settings.OPENAI_COMPATIBLE_TTS_SPEED,
+            response_format=settings.OPENAI_COMPATIBLE_TTS_RESPONSE_FORMAT,
+        )
     else:
         app.state.tts_service = KokoroTTSService(settings.TTS_BASE_URL, settings.TTS_VOICE)
 
@@ -120,6 +139,12 @@ async def lifespan(app: FastAPI):  # noqa: ANN201
         app.state.stt_service = OpenAISTTService(
             api_key=settings.OPENAI_API_KEY,
             model=settings.OPENAI_STT_MODEL,
+        )
+    elif settings.STT_PROVIDER == "openai_compatible":
+        app.state.stt_service = OpenAICompatibleSTTService(
+            base_url=settings.OPENAI_COMPATIBLE_STT_BASE_URL,
+            api_key=settings.OPENAI_COMPATIBLE_STT_API_KEY,
+            model=settings.OPENAI_COMPATIBLE_STT_MODEL,
         )
     else:
         app.state.stt_service = WhisperSTTService(settings.STT_BASE_URL)

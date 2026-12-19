@@ -10,17 +10,22 @@ from pathlib import Path
 
 from app.core.config import settings
 from app.services.gemini_tts_service import GeminiTTSService
-from app.services.tts_service import KokoroTTSService, OpenAITTSService, get_tts_audio_format
+from app.services.tts_service import (
+    KokoroTTSService,
+    OpenAICompatibleTTSService,
+    OpenAITTSService,
+    get_tts_audio_format,
+)
 
 
 async def get_tour_audio(
-    service: KokoroTTSService | OpenAITTSService | GeminiTTSService,
+    service: KokoroTTSService | OpenAITTSService | OpenAICompatibleTTSService | GeminiTTSService,
     *,
     locale: str,
     text: str,
     voice: str | None,
 ) -> Path:
-    is_cloud = isinstance(service, (OpenAITTSService, GeminiTTSService))
+    is_cloud = isinstance(service, (OpenAITTSService, OpenAICompatibleTTSService, GeminiTTSService))
     effective_voice = (voice or service.voice) if is_cloud else service.voice
     if is_cloud:
         key = service.get_cache_key(text, effective_voice, locale)

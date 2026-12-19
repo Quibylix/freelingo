@@ -53,6 +53,53 @@ class WhisperSTTService:
             return text
 
 
+class OpenAICompatibleSTTService:
+    def __init__(self, *, base_url: str, model: str, api_key: str = "") -> None:
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError(
+                "STT_PROVIDER=openai_compatible requires OPENAI_COMPATIBLE_STT_BASE_URL to be set"
+            )
+        base_url = base_url.strip().rstrip("/")
+        if not base_url.startswith(("http://", "https://")):
+            raise ValueError("OPENAI_COMPATIBLE_STT_BASE_URL must start with http:// or https://")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(
+                "STT_PROVIDER=openai_compatible requires OPENAI_COMPATIBLE_STT_MODEL to be set"
+            )
+        key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else "compatible"
+        self._client = openai.AsyncOpenAI(base_url=base_url, api_key=key)
+        self.model = model.strip()
+
+    async def health(self) -> None:
+        """Raise if the OpenAI-compatible STT service is unreachable."""
+        await self._client.models.list()
+
+    async def transcribe(
+        self,
+        audio_bytes: bytes,
+        filename: str = "audio.wav",
+        mime_type: str = "audio/wav",
+        *,
+        language: str,
+    ) -> str:
+        """Transcribe using the standard OpenAI-compatible transcription endpoint."""
+        audio_file = (filename, io.BytesIO(audio_bytes), mime_type)
+        response = await self._client.audio.transcriptions.create(
+            model=self.model,
+            file=audio_file,
+            language=language,
+            timeout=60.0,
+        )
+        text = response.text.strip()
+        logger.info(
+            "[stt-openai-compatible] Transcribed model=%s lang=%s: %r",
+            self.model,
+            language,
+            text,
+        )
+        return text
+
+
 class OpenAISTTService:
     def __init__(self, api_key: str, model: str) -> None:
         if not isinstance(model, str) or not model.strip():

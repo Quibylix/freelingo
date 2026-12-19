@@ -16,18 +16,26 @@ their service boundary; detailed workflows and eligibility rules belong to the l
 
 ## LLM adapter
 
-`llm_adapter.py` provides provider-neutral access to Ollama, OpenAI, Anthropic, and DeepSeek.
+`llm_adapter.py` provides provider-neutral access to Ollama, OpenAI, Anthropic, DeepSeek, and
+OpenAI-compatible endpoints. Compatible endpoints use Chat Completions at the operator-configured
+OpenAI API root and are independent of the OpenAI Responses provider.
 
-OpenAI uses the Responses API for every LLM request; Ollama and DeepSeek use Chat Completions and
-Anthropic uses its native API. `LLM_PROVIDER` selects the adapter; `OLLAMA_MODEL`, `OPENAI_MODEL`,
-`ANTHROPIC_MODEL`, and `DEEPSEEK_MODEL` select its model. Configure a nonempty model identifier
+OpenAI uses the Responses API for every LLM request; Ollama, DeepSeek, and the OpenAI-compatible
+provider use Chat Completions, and Anthropic uses its native API. `LLM_PROVIDER` selects the adapter;
+`OLLAMA_MODEL`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `DEEPSEEK_MODEL`, and `OPENAI_COMPATIBLE_MODEL`
+select its model. Configure a nonempty model identifier
 for the active provider in the deployment environment; there is no built-in fallback model.
 At application startup, the adapter validates the model and initializes only the selected LLM
 client before the lifespan's migrations. Cloud chat requires credentials for the inference endpoint:
 a blank key or an OpenAI admin key alone is insufficient. OpenAI and Anthropic honor their own
 SDK authorization header overrides. DeepSeek requires `DEEPSEEK_API_KEY`; neither DeepSeek nor
 Ollama inherits OpenAI custom headers, organization or project, including on per-request client
-copies. Chat credential validation is independent of the speech providers.
+copies. `LLM_PROVIDER=openai_compatible` requires `OPENAI_COMPATIBLE_BASE_URL` (the full HTTP(S) API
+root, for example `http://vllm:8000/v1`) and uses `OPENAI_COMPATIBLE_API_KEY` when set; a blank key
+uses a non-secret placeholder because local compatible servers often require none. Compatible
+clients also isolate ambient OpenAI headers, organization, and project settings, reuse the Chat
+Completions streaming, tool, fallback, retry, and structured-output behavior, and do not use
+Responses-only reasoning options. Chat credential validation is independent of the speech providers.
 The client is reused for requests; startup does not contact the provider to
 verify the key or model. Importing the app to generate OpenAPI does not initialize the client.
 Unknown provider names are rejected. `.env.example` is the operator template. Optional

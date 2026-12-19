@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ### Added
 
+- Allow an OpenAI-compatible Chat Completions LLM endpoint through `LLM_PROVIDER=openai_compatible`.
+- Allow standard OpenAI-compatible TTS and STT endpoints through `TTS_PROVIDER=openai_compatible` and `STT_PROVIDER=openai_compatible`, including configurable voice mappings and WAV/MP3 TTS output.
 - Allow dedicated App Review and TestFlight accounts listed in `REVENUECAT_SANDBOX_USER_IDS` to activate Premium in production with Apple Sandbox subscriptions verified by RevenueCat.
 - Expose `purchase_allowed` and `purchase_block_reason` in `POST /api/billing/sync` to help prevent duplicate Apple purchases when Premium is active or a Stripe subscription is active, pending payment, or in recovery.
 

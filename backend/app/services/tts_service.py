@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import time
 
 import httpx
@@ -18,8 +19,16 @@ _OPENAI_REALTIME_VOICES = frozenset(
 )
 
 
+_OPENAI_COMPATIBLE_FORMATS = {
+    "wav": ("wav", "audio/wav"),
+    "mp3": ("mp3", "audio/mpeg"),
+}
+
+
 def get_tts_audio_format(service: object) -> tuple[str, str]:
     """Return the file extension and MIME type of the selected adapter's output."""
+    if isinstance(service, OpenAICompatibleTTSService):
+        return service.audio_format
     if isinstance(service, (GeminiTTSService, OpenAITTSService)):
         return "wav", "audio/wav"
     return "mp3", "audio/mpeg"
@@ -151,3 +160,118 @@ class OpenAITTSService:
             request_id,
         )
         return audio
+
+
+class OpenAICompatibleTTSService:
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        voice: str = "female",
+        female_voice: str = "",
+        male_voice: str = "",
+        speed: float = 1.0,
+        response_format: str = "wav",
+        api_key: str = "",
+    ) -> None:
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError(
+                "TTS_PROVIDER=openai_compatible requires OPENAI_COMPATIBLE_TTS_BASE_URL to be set"
+            )
+        base_url = base_url.strip().rstrip("/")
+        if not base_url.startswith(("http://", "https://")):
+            raise ValueError("OPENAI_COMPATIBLE_TTS_BASE_URL must start with http:// or https://")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(
+                "TTS_PROVIDER=openai_compatible requires OPENAI_COMPATIBLE_TTS_MODEL to be set"
+            )
+        if voice not in CLOUD_TTS_VOICES:
+            raise ValueError("OpenAI-compatible TTS voice must be female or male")
+        for label, value in (("FEMALE", female_voice), ("MALE", male_voice)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"TTS_PROVIDER=openai_compatible requires "
+                    f"OPENAI_COMPATIBLE_TTS_{label}_VOICE to be set"
+                )
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or speed <= 0
+        ):
+            raise ValueError("OPENAI_COMPATIBLE_TTS_SPEED must be a positive finite number")
+        if response_format not in _OPENAI_COMPATIBLE_FORMATS:
+            raise ValueError("OPENAI_COMPATIBLE_TTS_RESPONSE_FORMAT must be wav or mp3")
+        self.base_url = base_url
+        self.api_key = api_key.strip() if isinstance(api_key, str) else ""
+        self.model = model.strip()
+        self.voice = voice
+        self.female_voice = female_voice.strip()
+        self.male_voice = male_voice.strip()
+        self.speed = float(speed)
+        self.response_format = response_format
+
+    @property
+    def audio_format(self) -> tuple[str, str]:
+        return _OPENAI_COMPATIBLE_FORMATS[self.response_format]
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+
+    def _resolve_voice(self, voice: str | None) -> str:
+        selected = self.voice if voice is None else voice
+        if not isinstance(selected, str) or selected not in CLOUD_TTS_VOICES:
+            raise ValueError("OpenAI-compatible TTS voice must be female or male")
+        return self.female_voice if selected == "female" else self.male_voice
+
+    def get_cache_key(
+        self, text: str, voice: str | None = None, language: str | None = None
+    ) -> str:
+        identity = {
+            "text": text,
+            "locale": language,
+            "provider": "openai_compatible",
+            "base_url": self.base_url,
+            "model": self.model,
+            "voice": self._resolve_voice(voice),
+            "speed": self.speed,
+            "format": self.response_format,
+        }
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+    async def health(self) -> None:
+        """Raise if the OpenAI-compatible TTS service is unreachable."""
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"{self.base_url}/models",
+                headers=self._headers(),
+                timeout=5.0,
+            )
+            response.raise_for_status()
+
+    async def synthesize(
+        self, text: str, voice: str | None = None, language: str | None = None
+    ) -> bytes:
+        """Synthesize speech through the standard OpenAI-compatible audio endpoint."""
+        _ = language
+        text = text.strip()
+        if not text:
+            logger.warning("[tts-openai-compatible] Empty text received for synthesis")
+            return b""
+        payload = {
+            "model": self.model,
+            "input": text,
+            "voice": self._resolve_voice(voice),
+            "speed": self.speed,
+            "response_format": self.response_format,
+        }
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{self.base_url}/audio/speech",
+                json=payload,
+                headers=self._headers(),
+                timeout=60.0,
+            )
+            response.raise_for_status()
+            return response.content

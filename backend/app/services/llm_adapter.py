@@ -650,7 +650,7 @@ class LLMAdapter:
             headers, _ = build_anthropic_headers(client.default_headers, client._custom_headers)
         else:
             client = self.client
-            if self.provider in {"ollama", "deepseek"}:
+            if self.provider in {"ollama", "deepseek", "openai_compatible"}:
                 return
             headers = {
                 name.lower(): value
@@ -683,6 +683,16 @@ class LLMAdapter:
             # The SDK checks static keys before loading OPENAI_CUSTOM_HEADERS.
             # initialize() checks the resulting inference headers instead.
             return AsyncOpenAI(api_key=self._settings.OPENAI_API_KEY, _enforce_credentials=False)
+        if self.provider == "openai_compatible":
+            base_url = self._settings.OPENAI_COMPATIBLE_BASE_URL.strip().rstrip("/")
+            if not base_url:
+                raise ValueError(
+                    "LLM_PROVIDER=openai_compatible requires OPENAI_COMPATIBLE_BASE_URL to be set"
+                )
+            if not base_url.startswith(("http://", "https://")):
+                raise ValueError("OPENAI_COMPATIBLE_BASE_URL must start with http:// or https://")
+            api_key = self._settings.OPENAI_COMPATIBLE_API_KEY.strip() or "compatible"
+            return _CompatibleChatClient(base_url=base_url, api_key=api_key)
         if self.provider == "deepseek":
             api_key = self._settings.DEEPSEEK_API_KEY.strip()
             if not api_key:

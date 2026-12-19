@@ -23,6 +23,9 @@ export function VoiceSection({ title }: { title?: string } = {}) {
   const characterId = useId()
   const ttsProvider = useConfigStore((s) => s.ttsProvider)
   const openaiTtsVoice = useConfigStore((s) => s.openaiTtsVoice)
+  const openaiCompatibleTtsVoice = useConfigStore(
+    (s) => s.openaiCompatibleTtsVoice
+  )
   const geminiTtsVoice = useConfigStore((s) => s.geminiTtsVoice)
   const configLoaded = useConfigStore((s) => s.loaded)
   const sessionVersion = useAuthStore((s) => s.sessionVersion)
@@ -50,7 +53,11 @@ export function VoiceSection({ title }: { title?: string } = {}) {
 
   useEffect(() => {
     const defaultVoice =
-      ttsProvider === 'gemini' ? geminiTtsVoice : openaiTtsVoice
+      ttsProvider === 'gemini'
+        ? geminiTtsVoice
+        : ttsProvider === 'openai_compatible'
+          ? openaiCompatibleTtsVoice
+          : openaiTtsVoice
     setSelectedVoice(
       resolveTtsVoice(ttsProvider) ??
         TTS_VOICES.find((voice) => voice === defaultVoice) ??
@@ -63,6 +70,7 @@ export function VoiceSection({ title }: { title?: string } = {}) {
   }, [
     ttsProvider,
     openaiTtsVoice,
+    openaiCompatibleTtsVoice,
     geminiTtsVoice,
     configLoaded,
     cleanupPreview,

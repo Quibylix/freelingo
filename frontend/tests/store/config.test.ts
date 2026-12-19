@@ -14,6 +14,7 @@ describe('useConfigStore', () => {
       freemiumTrialEnabled: true,
       ttsProvider: 'local',
       openaiTtsVoice: 'female',
+      openaiCompatibleTtsVoice: 'female',
       geminiTtsVoice: 'female',
       maintenanceMode: false,
       dashboardBanner: null,
@@ -95,6 +96,22 @@ describe('useConfigStore', () => {
     expect(useConfigStore.getState().ttsProvider).toBe('gemini')
     expect(useConfigStore.getState().geminiTtsVoice).toBe('male')
     expect(useConfigStore.getState().openaiTtsVoice).toBe('female')
+  })
+
+  it('loads the openai-compatible provider and its independent default voice', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          tts_provider: 'openai_compatible',
+          openai_compatible_tts_voice: 'male',
+        })
+      )
+    )
+
+    await useConfigStore.getState().load()
+
+    expect(useConfigStore.getState().ttsProvider).toBe('openai_compatible')
+    expect(useConfigStore.getState().openaiCompatibleTtsVoice).toBe('male')
   })
 
   it('loads closed registration even if the previous state allowed it', async () => {
@@ -287,6 +304,7 @@ describe('useConfigStore', () => {
     expect(useConfigStore.getState().stripeTrialDays).toBe(0)
     expect(useConfigStore.getState().ttsProvider).toBe('local')
     expect(useConfigStore.getState().openaiTtsVoice).toBe('female')
+    expect(useConfigStore.getState().openaiCompatibleTtsVoice).toBe('female')
     expect(useConfigStore.getState().geminiTtsVoice).toBe('female')
     expect(useConfigStore.getState().maintenanceMode).toBe(false)
     expect(useConfigStore.getState().freemiumTrialEnabled).toBe(true)

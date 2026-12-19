@@ -1,6 +1,7 @@
 import hashlib
 import io
 import wave
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -12,7 +13,12 @@ from app.main import app
 from app.models.conversation import Conversation
 from app.routers import tts as tts_router
 from app.services.prompts.speech import build_realtime_reading_instructions
-from app.services.tts_service import KokoroTTSService, OpenAITTSService
+from app.services.tts_service import (
+    KokoroTTSService,
+    OpenAICompatibleTTSService,
+    OpenAITTSService,
+    get_tts_audio_format,
+)
 from tests.conftest import make_study_plan
 
 MODEL = "gpt-realtime-2.1-mini"
@@ -491,3 +497,110 @@ def test_openai_speech_models_come_from_dotenv_without_fallback(tmp_path, monkey
     missing = Settings(_env_file=None)
     assert not missing.OPENAI_TTS_MODEL
     assert not missing.OPENAI_STT_MODEL
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"base_url": ""}, "OPENAI_COMPATIBLE_TTS_BASE_URL"),
+        ({"base_url": "tts.test/v1"}, "OPENAI_COMPATIBLE_TTS_BASE_URL"),
+        ({"model": " "}, "OPENAI_COMPATIBLE_TTS_MODEL"),
+        ({"voice": "other"}, "must be female or male"),
+        ({"female_voice": ""}, "OPENAI_COMPATIBLE_TTS_FEMALE_VOICE"),
+        ({"male_voice": " "}, "OPENAI_COMPATIBLE_TTS_MALE_VOICE"),
+        ({"speed": 0}, "OPENAI_COMPATIBLE_TTS_SPEED"),
+        ({"speed": float("inf")}, "OPENAI_COMPATIBLE_TTS_SPEED"),
+        ({"response_format": "ogg"}, "OPENAI_COMPATIBLE_TTS_RESPONSE_FORMAT"),
+    ],
+)
+def test_openai_compatible_tts_validates_configuration(overrides, match):
+    options = {
+        "base_url": "http://tts.test/v1",
+        "model": "tts-model",
+        "female_voice": "alloy",
+        "male_voice": "echo",
+    }
+    options.update(overrides)
+    with pytest.raises(ValueError, match=match):
+        OpenAICompatibleTTSService(**options)
+
+
+async def test_openai_compatible_tts_sends_standard_speech_request(monkeypatch):
+    post = AsyncMock(
+        return_value=SimpleNamespace(content=b"RIFFwav", raise_for_status=lambda: None)
+    )
+    get = AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda: None))
+
+    class FakeAsyncClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback) -> None:
+            return None
+
+        async def post(self, *args, **kwargs):
+            return await post(*args, **kwargs)
+
+        async def get(self, *args, **kwargs):
+            return await get(*args, **kwargs)
+
+    monkeypatch.setattr("app.services.tts_service.httpx.AsyncClient", FakeAsyncClient)
+    service = OpenAICompatibleTTSService(
+        base_url="http://tts.test/v1/",
+        api_key="secret",
+        model="tts-model",
+        female_voice="alloy",
+        male_voice="echo",
+        speed=1.1,
+        response_format="wav",
+    )
+
+    assert get_tts_audio_format(service) == ("wav", "audio/wav")
+    assert await service.synthesize(" \n ") == b""
+    post.assert_not_awaited()
+
+    assert await service.synthesize(" Hola ", voice="male", language="es-ES") == b"RIFFwav"
+    args, kwargs = post.await_args
+    assert args == ("http://tts.test/v1/audio/speech",)
+    assert kwargs["json"] == {
+        "model": "tts-model",
+        "input": "Hola",
+        "voice": "echo",
+        "speed": 1.1,
+        "response_format": "wav",
+    }
+    assert kwargs["headers"] == {"Authorization": "Bearer secret"}
+    assert kwargs["timeout"] == 60.0
+
+    await service.health()
+    get.assert_awaited_once_with(
+        "http://tts.test/v1/models",
+        headers={"Authorization": "Bearer secret"},
+        timeout=5.0,
+    )
+
+
+def test_openai_compatible_tts_cache_key_and_mp3_format():
+    service = OpenAICompatibleTTSService(
+        base_url="http://tts.test/v1",
+        model="tts-model",
+        female_voice="alloy",
+        male_voice="echo",
+        response_format="mp3",
+    )
+    other = OpenAICompatibleTTSService(
+        base_url="http://other.test/v1",
+        model="tts-model",
+        female_voice="alloy",
+        male_voice="echo",
+        response_format="mp3",
+    )
+
+    assert get_tts_audio_format(service) == ("mp3", "audio/mpeg")
+    assert service._headers() == {}
+    assert service.get_cache_key("Hola", "female", "es-ES") != service.get_cache_key(
+        "Hola", "male", "es-ES"
+    )
+    assert service.get_cache_key("Hola", "female", "es-ES") != other.get_cache_key(
+        "Hola", "female", "es-ES"
+    )

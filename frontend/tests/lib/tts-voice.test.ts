@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { resolveTtsVoice } from '@/lib/tts-voice'
+import { hasSelectableVoice, resolveTtsVoice } from '@/lib/tts-voice'
 
 beforeEach(() => localStorage.clear())
 
@@ -47,6 +47,14 @@ describe('provider-aware TTS voice preferences', () => {
       expect(resolveTtsVoice(provider, 'invalid')).toBe(stored)
     }
   )
+
+  it('treats an openai-compatible provider as voice-selectable', () => {
+    localStorage.setItem('tts_voice', 'male')
+    expect(hasSelectableVoice('openai_compatible')).toBe(true)
+    expect(resolveTtsVoice('openai_compatible')).toBe('male')
+    expect(resolveTtsVoice('openai_compatible', 'female')).toBe('female')
+    expect(hasSelectableVoice('local')).toBe(false)
+  })
 
   it('leaves default selection to the backend without a user preference', () => {
     expect(resolveTtsVoice('gemini')).toBeUndefined()

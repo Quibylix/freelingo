@@ -19,6 +19,7 @@ interface ConfigStore {
   freemiumTrialEnabled: boolean
   ttsProvider: string
   openaiTtsVoice: string
+  openaiCompatibleTtsVoice: string
   geminiTtsVoice: string
   maintenanceMode: boolean
   priceMonthly: number
@@ -40,6 +41,7 @@ export const useConfigStore = create<ConfigStore>((set, get) => ({
   freemiumTrialEnabled: true,
   ttsProvider: 'local',
   openaiTtsVoice: 'female',
+  openaiCompatibleTtsVoice: 'female',
   geminiTtsVoice: 'female',
   maintenanceMode: false,
   priceMonthly: 0.0,
@@ -82,6 +84,8 @@ export const useConfigStore = create<ConfigStore>((set, get) => ({
           freemiumTrialEnabled: data.freemium_trial_enabled ?? true,
           ttsProvider: data.tts_provider ?? 'local',
           openaiTtsVoice: data.openai_tts_voice ?? 'female',
+          openaiCompatibleTtsVoice:
+            data.openai_compatible_tts_voice ?? 'female',
           geminiTtsVoice: data.gemini_tts_voice ?? 'female',
           maintenanceMode: data.maintenance_mode ?? false,
           priceMonthly: data.price_monthly ?? 0.0,

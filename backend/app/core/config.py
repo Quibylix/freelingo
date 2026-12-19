@@ -13,10 +13,15 @@ class Settings(BaseSettings):
     ALLOW_REGISTRATION: bool = True
     FIRST_USER_IS_ADMIN: bool = True
     BLOCKED_EMAIL_DOMAINS: list[str] = []
-    LLM_PROVIDER: Literal["ollama", "openai", "anthropic", "deepseek"] = "ollama"
+    LLM_PROVIDER: Literal["ollama", "openai", "anthropic", "deepseek", "openai_compatible"] = (
+        "ollama"
+    )
     OLLAMA_BASE_URL: str = "http://host.docker.internal:11434"
     OLLAMA_MODEL: str = ""
     EXERCISE_GENERATION_TIMEOUT_SECONDS: int = Field(default=600, ge=1)
+    OPENAI_COMPATIBLE_BASE_URL: str = ""
+    OPENAI_COMPATIBLE_API_KEY: str = ""
+    OPENAI_COMPATIBLE_MODEL: str = ""
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = ""
     OPENAI_REASONING_EFFORT: Literal[
@@ -27,9 +32,17 @@ class Settings(BaseSettings):
     ANTHROPIC_MAX_TOKENS: int = 8192
     DEEPSEEK_API_KEY: str = ""
     DEEPSEEK_MODEL: str = ""
-    TTS_PROVIDER: Literal["local", "openai", "gemini"] = "local"
+    TTS_PROVIDER: Literal["local", "openai", "gemini", "openai_compatible"] = "local"
     TTS_BASE_URL: str = "http://kokoro:8880"
     TTS_VOICE: str = "af_heart"
+    OPENAI_COMPATIBLE_TTS_BASE_URL: str = ""
+    OPENAI_COMPATIBLE_TTS_API_KEY: str = ""
+    OPENAI_COMPATIBLE_TTS_MODEL: str = ""
+    OPENAI_COMPATIBLE_TTS_VOICE: Literal["female", "male"] = "female"
+    OPENAI_COMPATIBLE_TTS_FEMALE_VOICE: str = ""
+    OPENAI_COMPATIBLE_TTS_MALE_VOICE: str = ""
+    OPENAI_COMPATIBLE_TTS_SPEED: float = Field(default=1.0, gt=0, allow_inf_nan=False)
+    OPENAI_COMPATIBLE_TTS_RESPONSE_FORMAT: Literal["wav", "mp3"] = "wav"
     OPENAI_TTS_MODEL: str = ""
     OPENAI_TTS_VOICE: Literal["female", "male"] = "female"
     OPENAI_TTS_FEMALE_VOICE: str = "marin"
@@ -41,9 +54,12 @@ class Settings(BaseSettings):
     GEMINI_TTS_FEMALE_VOICE: str = "Kore"
     GEMINI_TTS_MALE_VOICE: str = "Puck"
     GEMINI_TTS_TIMEOUT_SECONDS: float = Field(default=50.0, gt=0, allow_inf_nan=False)
-    STT_PROVIDER: Literal["local", "openai"] = "local"
+    STT_PROVIDER: Literal["local", "openai", "openai_compatible"] = "local"
     STT_BASE_URL: str = "http://whisper:9000"
     OPENAI_STT_MODEL: str = ""
+    OPENAI_COMPATIBLE_STT_BASE_URL: str = ""
+    OPENAI_COMPATIBLE_STT_API_KEY: str = ""
+    OPENAI_COMPATIBLE_STT_MODEL: str = ""
     RATE_LIMIT_ENABLED: bool = True
     CORS_ORIGINS: list[str] = ["http://localhost:3000"]
     COOKIE_SECURE: bool = False

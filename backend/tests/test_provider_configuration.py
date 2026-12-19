@@ -50,11 +50,14 @@ def test_operational_settings_load_without_model_defaults(monkeypatch):
     model_fields = (
         "OLLAMA_MODEL",
         "OPENAI_MODEL",
+        "OPENAI_COMPATIBLE_MODEL",
         "ANTHROPIC_MODEL",
         "DEEPSEEK_MODEL",
         "GEMINI_TTS_MODEL",
         "OPENAI_TTS_MODEL",
+        "OPENAI_COMPATIBLE_TTS_MODEL",
         "OPENAI_STT_MODEL",
+        "OPENAI_COMPATIBLE_STT_MODEL",
     )
     for field in model_fields:
         monkeypatch.delenv(field, raising=False)
@@ -71,7 +74,22 @@ def test_unknown_provider_rejected_when_loading_settings(monkeypatch, selector):
         Settings(_env_file=None)
 
 
-@pytest.mark.parametrize("provider", ["ollama", "openai", "anthropic", "deepseek"])
+@pytest.mark.parametrize(
+    ("selector", "value"),
+    [
+        ("LLM_PROVIDER", "openai_compatible"),
+        ("TTS_PROVIDER", "openai_compatible"),
+        ("STT_PROVIDER", "openai_compatible"),
+    ],
+)
+def test_openai_compatible_provider_values_accepted(monkeypatch, selector, value):
+    monkeypatch.setenv(selector, value)
+    assert getattr(Settings(_env_file=None), selector) == value
+
+
+@pytest.mark.parametrize(
+    "provider", ["ollama", "openai", "anthropic", "deepseek", "openai_compatible"]
+)
 @pytest.mark.parametrize("model", ["", "   "])
 async def test_missing_selected_model_prevents_client_creation(monkeypatch, provider, model):
     field = f"{provider.upper()}_MODEL"
@@ -130,7 +148,9 @@ async def test_missing_chat_credentials_stop_startup(monkeypatch, provider):
     migrations.assert_not_called()
 
 
-@pytest.mark.parametrize("provider", ["ollama", "openai", "deepseek", "anthropic"])
+@pytest.mark.parametrize(
+    "provider", ["ollama", "openai", "deepseek", "anthropic", "openai_compatible"]
+)
 def test_initialize_reuses_only_selected_client(monkeypatch, provider):
     openai_factory = Mock()
     anthropic_factory = Mock()
@@ -145,6 +165,11 @@ def test_initialize_reuses_only_selected_client(monkeypatch, provider):
     monkeypatch.setattr(llm_adapter._anthropic, "AsyncAnthropic", anthropic_factory)
     monkeypatch.setattr(settings, "LLM_PROVIDER", provider)
     monkeypatch.setattr(settings, f"{provider.upper()}_MODEL", "configured-model")
+    monkeypatch.setattr(
+        settings,
+        "OPENAI_COMPATIBLE_BASE_URL",
+        "http://compatible.test/v1" if provider == "openai_compatible" else "",
+    )
     if provider != "ollama":
         monkeypatch.setattr(settings, f"{provider.upper()}_API_KEY", "test-key")
     adapter = llm_adapter.LLMAdapter()
@@ -157,6 +182,26 @@ def test_initialize_reuses_only_selected_client(monkeypatch, provider):
         assert adapter.client is openai_factory.return_value
         openai_factory.assert_called_once()
         anthropic_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("base_url", ["", "   ", "ftp://compatible.test/v1", "compatible.test/v1"])
+def test_openai_compatible_requires_http_base_url(monkeypatch, base_url):
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_MODEL", "configured-model")
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_BASE_URL", base_url)
+    with pytest.raises(ValueError, match="OPENAI_COMPATIBLE_BASE_URL"):
+        llm_adapter.LLMAdapter().initialize()
+
+
+def test_openai_compatible_api_key_is_optional(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_MODEL", "configured-model")
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_BASE_URL", "http://compatible.test/v1/")
+    monkeypatch.setattr(settings, "OPENAI_COMPATIBLE_API_KEY", "")
+    adapter = llm_adapter.LLMAdapter()
+    adapter.initialize()
+    assert adapter.client.api_key == "compatible"
+    assert str(adapter.client.base_url) == "http://compatible.test/v1/"
 
 
 @pytest.mark.parametrize(
@@ -201,6 +246,12 @@ def test_initialize_rejects_missing_effective_chat_credentials(
             "Bearer test-deepseek-key",
         ),
         ("ollama", "", "authorization: Bearer test-openai-only", "Bearer ollama"),
+        (
+            "openai_compatible",
+            "test-compatible-key",
+            "authorization: Bearer test-openai-only",
+            "Bearer test-compatible-key",
+        ),
         ("anthropic", "", "X-Api-Key: test-custom-key", None),
         (
             "anthropic",
@@ -235,6 +286,11 @@ async def test_chat_and_structured_output_send_only_provider_credentials(
     monkeypatch.setenv("OPENAI_PROJECT_ID", "test-project")
     monkeypatch.setattr(settings, "LLM_PROVIDER", provider)
     monkeypatch.setattr(settings, f"{provider.upper()}_MODEL", "configured-model")
+    monkeypatch.setattr(
+        settings,
+        "OPENAI_COMPATIBLE_BASE_URL",
+        "http://compatible.test/v1" if provider == "openai_compatible" else "",
+    )
     if provider != "ollama":
         monkeypatch.setattr(settings, f"{provider.upper()}_API_KEY", api_key)
     requests = []
@@ -266,7 +322,7 @@ async def test_chat_and_structured_output_send_only_provider_credentials(
     assert len(requests) == 2
     for request in requests:
         assert request.headers.get("Authorization") == expected_authorization
-        if provider in {"deepseek", "ollama"}:
+        if provider in {"deepseek", "ollama", "openai_compatible"}:
             assert "X-Provider-Private" not in request.headers
             assert "OpenAI-Organization" not in request.headers
             assert "OpenAI-Project" not in request.headers
@@ -274,6 +330,9 @@ async def test_chat_and_structured_output_send_only_provider_credentials(
             assert request.headers["X-Provider-Private"] == "test-custom-value"
         if provider == "deepseek":
             assert request.url.host == "api.deepseek.com"
+        if provider == "openai_compatible":
+            assert request.url.host == "compatible.test"
+            assert request.url.path.endswith("/chat/completions")
         if expected_authorization is None:
             assert request.headers["X-Api-Key"] == "test-custom-key"
 

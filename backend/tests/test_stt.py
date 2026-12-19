@@ -5,7 +5,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.main import app
-from app.services.stt_service import OpenAISTTService, WhisperSTTService
+from app.services.stt_service import (
+    OpenAICompatibleSTTService,
+    OpenAISTTService,
+    WhisperSTTService,
+)
 
 LANGUAGE_CASES = [
     ("en-US", "en"),
@@ -243,3 +247,62 @@ async def test_local_stt_forwards_required_language(monkeypatch) -> None:
         files={"audio_file": ("recording.wav", b"wav-bytes", "audio/wav")},
         timeout=60.0,
     )
+
+
+@pytest.mark.asyncio
+async def test_openai_compatible_stt_uses_base_url_and_language(monkeypatch) -> None:
+    create = AsyncMock(return_value=SimpleNamespace(text=" Hola mundo. "))
+    models_list = AsyncMock()
+    client = SimpleNamespace(
+        audio=SimpleNamespace(
+            transcriptions=SimpleNamespace(create=create),
+        ),
+        models=SimpleNamespace(list=models_list),
+    )
+    captured = {}
+
+    def build_client(*, base_url, api_key):
+        captured["base_url"] = base_url
+        captured["api_key"] = api_key
+        return client
+
+    monkeypatch.setattr("app.services.stt_service.openai.AsyncOpenAI", build_client)
+    service = OpenAICompatibleSTTService(
+        base_url="http://stt.test/v1/",
+        model="whisper-large",
+    )
+
+    text = await service.transcribe(
+        b"wav-bytes",
+        "recording.wav",
+        "audio/wav",
+        language="es",
+    )
+
+    assert text == "Hola mundo."
+    assert captured == {"base_url": "http://stt.test/v1", "api_key": "compatible"}
+    kwargs = create.await_args.kwargs
+    assert kwargs["model"] == "whisper-large"
+    assert kwargs["language"] == "es"
+    assert "languages" not in kwargs
+    assert kwargs["timeout"] == 60.0
+    filename, audio_file, mime_type = kwargs["file"]
+    assert filename == "recording.wav"
+    assert audio_file.read() == b"wav-bytes"
+    assert mime_type == "audio/wav"
+
+    await service.health()
+    models_list.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("options", "match"),
+    [
+        ({"base_url": "", "model": "whisper"}, "OPENAI_COMPATIBLE_STT_BASE_URL"),
+        ({"base_url": "stt.test/v1", "model": "whisper"}, "OPENAI_COMPATIBLE_STT_BASE_URL"),
+        ({"base_url": "http://stt.test/v1", "model": " "}, "OPENAI_COMPATIBLE_STT_MODEL"),
+    ],
+)
+def test_openai_compatible_stt_validates_configuration(options, match) -> None:
+    with pytest.raises(ValueError, match=match):
+        OpenAICompatibleSTTService(**options)

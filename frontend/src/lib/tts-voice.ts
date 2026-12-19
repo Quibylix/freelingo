@@ -3,7 +3,11 @@ import { useConfigStore } from '@/store/config'
 export const TTS_VOICES = ['female', 'male'] as const
 
 export function hasSelectableVoice(provider: string) {
-  return provider === 'gemini' || provider === 'openai'
+  return (
+    provider === 'gemini' ||
+    provider === 'openai' ||
+    provider === 'openai_compatible'
+  )
 }
 
 export function ttsVoiceStorageKey(provider: string): string {

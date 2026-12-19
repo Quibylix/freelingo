@@ -17,6 +17,7 @@ applyTo: "docker-compose*.yml, .env.example, .env.dev, backend/Dockerfile, front
   selects backend connectivity.
 - `kokoro`: local TTS GPU image, required only when `TTS_PROVIDER=local`.
 - `whisper`: local STT GPU image, required only when `STT_PROVIDER=local`.
+- Remote speech providers (`openai`, `gemini`, `openai_compatible`) require no Compose speech service.
 
 Ollama is not a Compose service. `OLLAMA_BASE_URL` selects its address; use `.env.example` and
 `backend/app/core/config.py` for the template and backend fallback. Production Compose does not
@@ -89,10 +90,24 @@ Both Compose files forward optional `OPENAI_REASONING_EFFORT`. It controls
 model. An empty value leaves reasoning to the provider. `LLM_PROVIDER=openai` requires a model and
 endpoint supporting Responses, not only Chat Completions.
 
+Both Compose files forward `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`, and
+`OPENAI_COMPATIBLE_MODEL` for `LLM_PROVIDER=openai_compatible`. This provider uses Chat Completions
+at the configured API root; the key is optional for local servers that require none. Provider
+validation and request behavior belong to `services.instructions.md`.
+
 Both Compose files forward OpenAI TTS configuration exclusively to the backend:
 `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`, `OPENAI_TTS_FEMALE_VOICE`, `OPENAI_TTS_MALE_VOICE`, and
 `OPENAI_TTS_SPEED`. The model compatibility restrictions, logical voice choices, and validation
 contract belong to `speech-services.instructions.md`.
+
+Both Compose files forward OpenAI-compatible speech configuration exclusively to the backend:
+`OPENAI_COMPATIBLE_TTS_BASE_URL`, `OPENAI_COMPATIBLE_TTS_API_KEY`, `OPENAI_COMPATIBLE_TTS_MODEL`,
+`OPENAI_COMPATIBLE_TTS_VOICE`, `OPENAI_COMPATIBLE_TTS_FEMALE_VOICE`,
+`OPENAI_COMPATIBLE_TTS_MALE_VOICE`, `OPENAI_COMPATIBLE_TTS_SPEED`,
+`OPENAI_COMPATIBLE_TTS_RESPONSE_FORMAT`, `OPENAI_COMPATIBLE_STT_BASE_URL`,
+`OPENAI_COMPATIBLE_STT_API_KEY`, and `OPENAI_COMPATIBLE_STT_MODEL`. The voice mappings are required
+when compatible TTS is selected; the API keys are optional. Their endpoint, format, and validation
+contracts belong to `speech-services.instructions.md`.
 
 Both Compose files forward optional Gemini TTS configuration exclusively to the backend:
 `GEMINI_API_KEY`, `GEMINI_TTS_MODEL`, `GEMINI_TTS_VOICE`, `GEMINI_TTS_FEMALE_VOICE`,
@@ -177,7 +192,8 @@ Production Compose declares NVIDIA reservations for Kokoro and Whisper. CPU-only
 an appropriate upstream CPU image and removal of the GPU reservation; exact upstream tags are not a
 stable FreeLingo contract.
 
-When TTS uses OpenAI or Gemini, Kokoro is unnecessary; when STT uses OpenAI, Whisper is unnecessary.
+When TTS uses OpenAI, OpenAI-compatible, or Gemini, Kokoro is unnecessary; when STT uses OpenAI
+or OpenAI-compatible, Whisper is unnecessary.
 Selecting a cloud provider does not automatically remove Compose service blocks or GPU reservations.
 LLM, TTS, STT, recognition-language, and provider HTTP contracts belong to `services.instructions.md` and
 `speech-services.instructions.md`.

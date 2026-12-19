@@ -8,7 +8,7 @@ applyTo: "backend/app/services/{tts_service,openai_realtime_tts,gemini_tts_servi
 ## Purpose
 
 The backend is the only gateway to speech providers. Browser code never calls Kokoro, Whisper,
-OpenAI, or Gemini speech APIs directly and never receives provider credentials.
+OpenAI, Gemini, or OpenAI-compatible speech APIs directly and never receives provider credentials.
 
 Text-to-speech (TTS) and speech-to-text (STT) are configured independently. Their backend service
 objects are created during FastAPI startup and stored in `app.state.tts_service` and
@@ -23,8 +23,15 @@ values rather than treating deployment choices as speech contracts.
 
 TTS configuration:
 
-- `TTS_PROVIDER` selects Kokoro (`local`), OpenAI TTS (`openai`), or Gemini TTS (`gemini`).
+- `TTS_PROVIDER` selects Kokoro (`local`), OpenAI TTS (`openai`), Gemini TTS (`gemini`), or an
+  OpenAI-compatible endpoint (`openai_compatible`).
 - `TTS_BASE_URL` selects the Kokoro endpoint and `TTS_VOICE` its voice.
+- `OPENAI_COMPATIBLE_TTS_BASE_URL`, `OPENAI_COMPATIBLE_TTS_API_KEY` (optional), and
+  `OPENAI_COMPATIBLE_TTS_MODEL` configure compatible TTS. `OPENAI_COMPATIBLE_TTS_VOICE` selects its
+  logical default (`female` or `male`); `OPENAI_COMPATIBLE_TTS_FEMALE_VOICE` and
+  `OPENAI_COMPATIBLE_TTS_MALE_VOICE` map those choices to actual server voices and are required when
+  selected. `OPENAI_COMPATIBLE_TTS_SPEED` is a positive finite speed value and
+  `OPENAI_COMPATIBLE_TTS_RESPONSE_FORMAT` selects `wav` or `mp3` output (default `wav`).
 - `OPENAI_TTS_MODEL` is required when using OpenAI synthesis. Supply a Realtime model that
   supports the audio output settings below.
 - `OPENAI_TTS_VOICE` selects the logical default and accepts `female` or `male`.
@@ -44,23 +51,31 @@ TTS configuration:
 
 STT configuration:
 
-- `STT_PROVIDER=local` selects the local Whisper service; `openai` selects OpenAI transcription.
-  Other selector values are rejected.
+- `STT_PROVIDER=local` selects the local Whisper service; `openai` selects OpenAI transcription;
+  `openai_compatible` selects an OpenAI-compatible transcription endpoint. Other selector values
+  are rejected.
 - `STT_BASE_URL` selects the local Whisper endpoint.
+- `OPENAI_COMPATIBLE_STT_BASE_URL`, `OPENAI_COMPATIBLE_STT_API_KEY` (optional), and
+  `OPENAI_COMPATIBLE_STT_MODEL` configure compatible STT.
 - `OPENAI_STT_MODEL` is required when using OpenAI transcription. Supply a model that accepts
   completed recordings and the `languages` parameter.
 - `STT_MODEL` and `STT_ENGINE` configure the local Whisper container as `ASR_MODEL` and
   `ASR_ENGINE` in `docker-compose.yml`; they are not backend `Settings` fields.
 
-If the resolved model passed to the backend is empty or missing, startup fails when OpenAI is
-selected for that service. Both Compose files supply cloud speech model defaults.
+If the resolved model passed to the backend is empty or missing, startup fails when OpenAI or an
+OpenAI-compatible speech provider is selected. Compatible providers also require an HTTP(S) base URL
+and, for TTS, both actual voice mappings; their API keys are optional. Both Compose files supply
+cloud speech model defaults.
 The backend passes the configured identifier to OpenAI without checking it against a local model
 list. `OPENAI_API_KEY` is required at startup when either selected speech provider is OpenAI.
 `GEMINI_API_KEY` is required only when `TTS_PROVIDER=gemini`. Local providers remain independent of
-cloud credentials. `TTS_PROVIDER` rejects values outside `local`, `openai`, and `gemini`.
+cloud credentials. `TTS_PROVIDER` rejects values outside `local`, `openai`, `gemini`, and
+`openai_compatible`; `STT_PROVIDER` rejects values outside `local`, `openai`, and
+`openai_compatible`.
 
-The public configuration exposes the selected TTS provider and the logical defaults `openai_tts_voice`
-and `gemini_tts_voice` (`female` or `male`). Actual cloud voice names are resolved only by the backend.
+The public configuration exposes the selected TTS provider and the logical defaults
+`openai_tts_voice`, `openai_compatible_tts_voice`, and `gemini_tts_voice` (`female` or `male`).
+Actual cloud voice names are resolved only by the backend.
 It does not expose provider credentials or the selected STT provider.
 
 ## TTS adapters
@@ -127,6 +142,24 @@ output format, and the full reading prompt so on-demand caches cannot reuse audi
 different instructions.
 Voice-map changes invalidate on-demand audio even when the logical choice remains unchanged.
 
+### OpenAI-compatible
+
+`OpenAICompatibleTTSService` calls the standard OpenAI-compatible HTTP endpoint rather than
+OpenAI Realtime:
+
+- checks health with `GET {base_url}/models` and a five-second timeout, sending `Authorization:
+  Bearer {api_key}` only when an API key is configured;
+- synthesizes with `POST {base_url}/audio/speech` and a 60-second timeout, sending the configured
+  model, trimmed text, resolved actual voice, speed, and `wav` or `mp3` response format;
+- returns response bytes without validating the audio payload;
+- resolves logical `female`/`male` choices through its configured mappings;
+- skips empty text and does not use language-specific pronunciation instructions;
+- `get_tts_audio_format()` returns `audio/wav` or `audio/mpeg` according to the configured response
+  format;
+- cache identities include provider, base URL, model, resolved voice, speed, format, text, and
+  language when supplied;
+- health uses `/models`, so compatible servers must expose that endpoint for admin health checks.
+
 ### Gemini
 
 The Gemini adapter uses the existing HTTPX client capabilities with REST
@@ -166,7 +199,7 @@ No TTS adapter chooses a model or voice automatically from the target language.
 
 ## STT adapters
 
-Both STT adapters require an explicit keyword-only ISO 639-1 language on every transcription call.
+Each STT adapter requires an explicit keyword-only ISO 639-1 language on every transcription call.
 There is no implicit English fallback.
 
 `WhisperSTTService`:
@@ -184,6 +217,14 @@ There is no implicit English fallback.
   with the configured model, `languages=[iso]`, and a 60-second timeout;
 - extracts and trims the returned text.
 
+`OpenAICompatibleSTTService`:
+
+- uses the configured HTTP(S) API root, optional API key (placeholder when blank), and required model;
+- checks health by listing models;
+- sends the completed recording to `audio.transcriptions.create` with the configured model, standard
+  singular `language={iso}` parameter, and a 60-second timeout;
+- extracts and trims the returned text.
+
 ## HTTP API
 
 ### `POST /api/tts`
@@ -199,8 +240,9 @@ There is no implicit English fallback.
   is never used to resolve supplied context. Without context, synthesis infers language from the text.
 - Ignores the client voice when the configured provider is local, preventing stale OpenAI voice
   preferences from reaching Kokoro.
-- OpenAI and Gemini accept only logical `female` or `male` choices; an invalid supplied voice,
-  including an actual provider voice name, returns `400`. Omission uses the provider's configured default.
+- Cloud adapters (OpenAI, OpenAI-compatible, and Gemini) accept only logical `female` or `male`
+  choices; an invalid supplied voice, including an actual provider voice name, returns `400`.
+  Omission uses the provider's configured default.
 - With `conversation_id`, converts the supplied Markdown to spoken text through
   `chat_markdown_to_speech()` after ownership and language resolution. Bold/italic markers and list
   numbering/bullets are omitted; words, literal punctuation and paragraph/list boundaries are kept.
@@ -209,7 +251,8 @@ There is no implicit English fallback.
   without calling the provider. This also applies to replaying voice-origin history from the chat page.
 - Plan-only and context-free requests pass their text directly to the provider. The WebSocket voice
   pipeline does not use this conversion. Stored transcripts retain their original content.
-- Returns `audio/wav` for OpenAI or Gemini and `audio/mpeg` for Kokoro.
+- Returns `audio/wav` for OpenAI, Gemini, or WAV-configurated OpenAI-compatible TTS and
+  `audio/mpeg` for Kokoro or MP3-configured compatible TTS.
 - Accepts or creates `X-TTS-Trace-ID` and returns backend synthesis and total latency headers.
 - Returns `503` only when no TTS service object is registered; provider exceptions otherwise
   propagate through normal server error handling.
@@ -218,12 +261,12 @@ There is no implicit English fallback.
 
 - Requires authentication.
 - Rate limit: `60/minute`.
-- Supports OpenAI and Gemini TTS; local-provider requests return `404`.
-- Both providers accept only logical `female` or `male` choices.
+- Supports OpenAI, Gemini, and OpenAI-compatible TTS; local-provider requests return `404`.
+- Cloud providers accept only logical `female` or `male` choices.
 - Invalid voices return `400`; a missing service object returns `503`.
 - Generates the Lingu preview and atomically caches it under `/app/tts_previews/`.
-  OpenAI uses `{voice}-{sha256}.wav`; Gemini uses `gemini-{voice}-{sha256}.wav`.
-  Each uses its synthesis identity and returns `audio/wav`.
+  OpenAI uses `{voice}-{sha256}.wav`; Gemini uses `gemini-{voice}-{sha256}.wav`;
+  OpenAI-compatible uses `compatible-{voice}-{sha256}.{extension}` and its configured MIME format.
 - Returns `Cache-Control: no-store`; Settings requests previews with `cache: 'no-store'` so browser
   caches cannot mask synthesis changes behind the unchanged public URL. The backend disk cache is
   retained.
@@ -235,11 +278,12 @@ There is no implicit English fallback.
 - `messages/*.json` owns tour copy. The frontend resolves the displayed paragraph through i18n and
   sends it as `text` in the JSON request body. The backend validates text length (1–5000 characters;
   invalid or missing text returns `422`) and synthesizes that supplied text.
-- An optional JSON `voice` selects logical `female`/`male` for OpenAI or Gemini
+- An optional JSON `voice` selects logical `female`/`male` for cloud providers
   (`400` for an invalid selection).
   Omission uses the configured default. Kokoro always uses its configured default, ignoring client voice preferences.
   Locale follows the interface, not the learned language, and supplies pronunciation guidance for
-  OpenAI and Gemini.
+  OpenAI and Gemini; compatible TTS accepts the locale for cache identity without provider
+  pronunciation instructions.
 - `services/tour_audio.py` stores shared audio files at
   `{AUDIO_STORAGE_PATH}/tour/{locale}/{sha256}.{extension}` using the adapter's extension.
   The hash includes the exact text, locale, effective provider/model/actual voice/speed, output format,
@@ -303,10 +347,11 @@ Voice conversation uses its own capture pipeline and WebSocket contract, describ
 
 `AudioPlayer` requests TTS, creates a Blob URL, and plays it with the browser Audio API. Voice
 precedence is explicit prop, the selected provider's stored preference, then backend default.
-OpenAI uses `tts_voice`; Gemini uses the separate `gemini_tts_voice` key. Both store only logical
-`female`/`male` choices and retain their preferences independently across provider changes.
-Stored OpenAI provider voice names are ignored; the backend default applies until the user chooses
-a logical option. Settings exposes the same localized female/male selector and previews for either
+OpenAI and OpenAI-compatible use `tts_voice`; Gemini uses the separate `gemini_tts_voice` key.
+All store only logical `female`/`male` choices and retain their preferences independently across
+provider changes.
+Stored provider voice names are ignored; the backend default applies until the user chooses
+a logical option. Settings exposes the same localized female/male selector and previews for every
 cloud provider; local TTS uses its configured voice.
 Shared voice resolution applies to the tour, lesson audio, Listening generation, and conversation too.
 Synthesis waits for public provider configuration before resolving a preference. The wait shares the
@@ -391,7 +436,8 @@ Persistent audio uses include:
 - Dashboard tour: `{AUDIO_STORAGE_PATH}/tour/{locale}/{sha256}.{extension}`.
 
 OpenAI and Gemini cache Phrasebook audio as `.wav` using their respective synthesis identities.
-Local TTS retains the category/phrase/text cache identity and `.mp3` files.
+OpenAI-compatible caches `.wav` or `.mp3` according to its configured response format using its
+synthesis identity. Local TTS retains the category/phrase/text cache identity and `.mp3` files.
 Phrasebook always uses the backend's configured default voice, not the browser preference.
 Phrasebook responses use `Cache-Control: no-store` because their public URL does not
 identify the synthesis settings. Phrasebook validates its target-language query before deriving a

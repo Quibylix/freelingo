@@ -212,11 +212,12 @@ Production microphone access requires the HTTPS setup described below.
 
 ### AI providers
 
-- **Language model:** `LLM_PROVIDER` selects `ollama`, `openai`, `anthropic`, or `deepseek`.
-  Set the selected provider's model in `.env` and supply credentials if required.
+- **Language model:** `LLM_PROVIDER` selects `ollama`, `openai`, `anthropic`, `deepseek`, or
+  `openai_compatible`. Set the selected provider's model in `.env` and supply credentials if required.
   There is no fallback model; see [.env.example](.env.example).
-- **Speech:** `TTS_PROVIDER` selects `local` (Kokoro), `openai`, or `gemini`; `STT_PROVIDER`
-  independently selects `local` (faster-whisper) or `openai`. See [speech setup](#configuring-tts--stt).
+- **Speech:** `TTS_PROVIDER` selects `local` (Kokoro), `openai`, `gemini`, or `openai_compatible`;
+  `STT_PROVIDER` independently selects `local` (faster-whisper), `openai`, or `openai_compatible`.
+  See [speech setup](#configuring-tts--stt).
 
 <details>
 <summary><strong>OpenAI and Anthropic model settings</strong></summary>
@@ -228,6 +229,9 @@ Production microphone access requires the HTTPS setup described below.
   Leave it empty for the model default. Values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
   and `max`, subject to model support; there are no model-specific overrides.
 - Ollama and DeepSeek use Chat Completions; Anthropic uses its native API.
+- `LLM_PROVIDER=openai_compatible` uses Chat Completions at the HTTP(S) API root in
+  `OPENAI_COMPATIBLE_BASE_URL` with `OPENAI_COMPATIBLE_MODEL`. `OPENAI_COMPATIBLE_API_KEY` is
+  optional for local servers that require no authentication.
 - `ANTHROPIC_MAX_TOKENS` must fit the selected model's output limit.
 
 See the [service contracts](specs/services.instructions.md) for provider behavior.
@@ -320,8 +324,10 @@ such as HTTPS or localhost; ordinary HTTP access through a server IP does not pr
 
 TTS and STT are required services, selected independently via `.env`.
 
-- `TTS_PROVIDER=local` uses Kokoro-FastAPI; `openai` uses OpenAI TTS; `gemini` uses Gemini TTS.
-- `STT_PROVIDER=local` uses faster-whisper; `openai` uses the OpenAI transcription API.
+- `TTS_PROVIDER=local` uses Kokoro-FastAPI; `openai` uses OpenAI TTS; `gemini` uses Gemini TTS;
+  `openai_compatible` uses a standard OpenAI-compatible `/audio/speech` endpoint.
+- `STT_PROVIDER=local` uses faster-whisper; `openai` uses the OpenAI transcription API;
+  `openai_compatible` uses a standard OpenAI-compatible `/audio/transcriptions` endpoint.
 - `OPENAI_API_KEY` is required when either service uses OpenAI.
 - `GEMINI_API_KEY` is required only when `TTS_PROVIDER=gemini`.
 
@@ -371,9 +377,14 @@ For Gemini TTS, select `TTS_PROVIDER=gemini` and set both `GEMINI_API_KEY` and `
 on the backend. Configurable female/male voices produce native WAV audio. STT remains an
 independent local or OpenAI choice. Settings stores the Gemini voice preference separately from OpenAI.
 
-OpenAI speech services reuse `OPENAI_API_KEY` when OpenAI is also the LLM provider. See [.env.example](.env.example) for
-available settings and [the speech-services specification](specs/speech-services.instructions.md) for
-provider contracts.
+For an OpenAI-compatible speech server, select `TTS_PROVIDER=openai_compatible` or
+`STT_PROVIDER=openai_compatible`, set the corresponding base URL and model, and configure the TTS
+voice mappings and optional API key. Compatible TTS requests use standard HTTP
+`/audio/speech` (not Realtime), support `wav` or `mp3` responses, and expose logical
+`female`/`male` choices mapped to operator-configured voice names. The compatible LLM adapter uses
+Chat Completions at its configured API root. See [.env.example](.env.example) for available settings
+and [the speech-services specification](specs/speech-services.instructions.md) for provider
+contracts.
 
 ## Development
 
