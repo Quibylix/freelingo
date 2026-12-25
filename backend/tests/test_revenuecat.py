@@ -173,26 +173,83 @@ async def test_test_and_wrong_environment_events_do_not_change_access(
 
 
 @pytest.mark.parametrize("trial", [False, True])
+@pytest.mark.parametrize("store,expected_provider", [("app_store", "apple"), ("stripe", "stripe")])
 async def test_purchase_syncs_verified_entitlement_and_profile(
-    client, db_session, test_user, provider, trial
+    client, db_session, test_user, provider, trial, store, expected_provider
 ):
     user, headers = test_user
     provider.payload = customer_info(trial=trial)
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = store
     user.monthly_tokens_limit = 123
     await db_session.commit()
     assert (await deliver(client, webhook(user.id))).status_code == 200
     await db_session.refresh(user)
     expected = "trialing" if trial else "active"
     assert user.subscription_status == expected
+    assert user.subscription_provider == expected_provider
     assert user.revenuecat_synced_at is not None
     assert user.monthly_tokens_limit == settings.DEFAULT_MONTHLY_TOKENS_LIMIT
     assert is_subscribed(user, True)
-    assert (await client.get("/api/auth/me", headers=headers)).json()[
-        "subscription_status"
-    ] == expected
+    profile = (await client.get("/api/auth/me", headers=headers)).json()
+    assert profile["subscription_status"] == expected
+    assert profile["subscription_provider"] == expected_provider
+    assert len(provider.requests) == 1
     request = provider.requests[0]
     assert request.url == f"https://api.revenuecat.com/v1/subscribers/{user.id}"
     assert request.headers["Authorization"] == "Bearer test-api-key"
+
+
+async def test_active_provider_follows_entitlement_without_reactivating_account(
+    client, db_session, test_user, provider
+):
+    user, headers = test_user
+    user.subscription_status = "active"
+    user.stripe_customer_id = "cus_existing"
+    user.stripe_subscription_id = "sub_previous"
+    user.monthly_tokens_limit = 321
+    await db_session.commit()
+    profile = (await client.get("/api/auth/me", headers=headers)).json()
+    assert profile["subscription_provider"] is None
+    assert is_subscribed(user, True)
+    assert not provider.requests
+
+    subscriber = provider.payload["subscriber"]
+    monthly = subscriber["subscriptions"]["monthly"]
+    monthly["store"] = "stripe"
+    subscriber["subscriptions"]["annual"] = {**monthly, "store": "app_store"}
+    assert (await deliver(client, webhook(user.id, "RENEWAL"))).status_code == 200
+    await db_session.refresh(user)
+    assert user.subscription_provider == "stripe"
+
+    provider.payload["request_date_ms"] += 1
+    subscriber["entitlements"]["premium"]["product_identifier"] = "annual"
+    response = await client.post("/api/billing/sync", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["subscription_provider"] == "apple"
+    assert response.json()["purchase_block_reason"] == "subscription_already_active"
+    await db_session.refresh(user)
+    assert user.subscription_status == "active"
+    assert user.subscription_provider == "apple"
+    assert user.monthly_tokens_limit == 321
+    assert len(provider.requests) == 2
+
+
+@pytest.mark.parametrize("store", [None, "promotional", "other_store"])
+async def test_accepted_unknown_or_missing_store_clears_only_provider(
+    client, db_session, test_user, provider, store
+):
+    user, headers = test_user
+    user.subscription_status = "active"
+    user.subscription_provider = "apple"
+    await db_session.commit()
+    if store is not None:
+        provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = store
+    response = await client.post("/api/billing/sync", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["subscription_provider"] is None
+    await db_session.refresh(user)
+    assert user.subscription_provider is None
+    assert is_subscribed(user, True)
 
 
 async def test_duplicate_event_does_not_repeat_request_or_reset_quotas(
@@ -212,12 +269,14 @@ async def test_duplicate_event_does_not_repeat_request_or_reset_quotas(
 
 async def test_cancellation_keeps_access_until_expiration(client, test_user, provider):
     user, _ = test_user
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "app_store"
     provider.payload["subscriber"]["subscriptions"]["monthly"]["unsubscribe_detected_at"] = (
         datetime.now(UTC).isoformat()
     )
     assert (await deliver(client, webhook(user.id, "CANCELLATION"))).status_code == 200
     assert user.subscription_status == "active"
     assert user.cancel_at_period_end is True
+    assert user.subscription_provider == "apple"
     assert is_subscribed(user, True)
 
 
@@ -237,19 +296,23 @@ async def test_expired_entitlement_removes_access(
 ):
     user, headers = test_user
     user.subscription_status = "active"
+    user.subscription_provider = "stripe"
     user.revenuecat_synced_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
     await db_session.commit()
     provider.payload = customer_info(active=False)
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "stripe"
     if sync_method == "webhook":
         response = await deliver(client, webhook(user.id, "EXPIRATION"))
     else:
         response = await client.post("/api/billing/sync", headers=headers)
         assert response.json()["subscription_status"] == "canceled"
+        assert response.json()["subscription_provider"] is None
         assert response.json()["purchase_allowed"] is True
         assert response.json()["purchase_block_reason"] is None
     assert response.status_code == 200
     await db_session.refresh(user)
     assert user.subscription_status == "canceled"
+    assert user.subscription_provider is None
     assert not is_subscribed(user, True)
     profile = await client.get("/api/auth/me", headers=headers)
     assert profile.status_code == 200
@@ -259,6 +322,7 @@ async def test_expired_entitlement_removes_access(
 async def test_billing_issue_honors_grace_period(client, test_user, provider):
     user, _ = test_user
     provider.payload = customer_info(active=False)
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "app_store"
     expires = datetime.now(UTC) + timedelta(days=2)
     provider.payload["subscriber"]["entitlements"]["premium"][
         "grace_period_expires_date"
@@ -269,6 +333,7 @@ async def test_billing_issue_honors_grace_period(client, test_user, provider):
     assert (await deliver(client, webhook(user.id, "BILLING_ISSUE"))).status_code == 200
     assert user.subscription_status == "active"
     assert user.subscription_ends_at == expires.replace(tzinfo=None)
+    assert user.subscription_provider == "apple"
 
 
 async def test_expired_billing_issue_does_not_claim_subscription_is_recoverable(
@@ -292,6 +357,7 @@ async def test_lifetime_entitlement(client, test_user, provider):
     assert (await deliver(client, webhook(user.id, "NON_RENEWING_PURCHASE"))).status_code == 200
     assert user.subscription_status == "active"
     assert user.subscription_ends_at is None
+    assert user.subscription_provider is None
 
 
 async def test_unrelated_entitlement_does_not_grant_premium(client, test_user, provider):
@@ -307,11 +373,13 @@ async def test_sandbox_customer_info_cannot_overwrite_production(
 ):
     user, _ = test_user
     user.subscription_status = "active"
+    user.subscription_provider = "stripe"
     await db_session.commit()
     provider.payload = customer_info(sandbox=True)
     assert (await deliver(client, webhook(user.id))).status_code == 503
     await db_session.refresh(user)
     assert user.subscription_status == "active"
+    assert user.subscription_provider == "stripe"
     assert user.revenuecat_synced_at is None
     assert await db_session.get(RevenueCatWebhookReceipt, "event-1") is None
 
@@ -325,8 +393,9 @@ async def test_sandbox_deployment_accepts_sandbox(client, test_user, provider, m
 
 
 async def test_review_account_syncs_apple_sandbox_purchase_and_expiration(
-    client, test_user, provider, monkeypatch
+    client, test_user, provider, monkeypatch, caplog
 ):
+    caplog.set_level("INFO", logger="app")
     user, headers = test_user
     monkeypatch.setattr(settings, "REVENUECAT_SANDBOX_USER_IDS", {user.id})
     provider.payload = customer_info(sandbox=True)
@@ -334,18 +403,49 @@ async def test_review_account_syncs_apple_sandbox_purchase_and_expiration(
     response = await client.post("/api/billing/sync", headers=headers)
     assert response.status_code == 200
     assert response.json()["subscription_status"] == "active"
+    assert response.json()["subscription_provider"] == "apple"
+    assert "[revenuecat.snapshot_evaluated] apple_sandbox=True" in caplog.text
+    assert "[revenuecat.purchase_check]" in caplog.text
+    assert "block_reason='subscription_already_active'" in caplog.text
+    assert "purchase_allowed=False" in caplog.text
 
+    caplog.clear()
     provider.payload = customer_info(active=False, sandbox=True)
     provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "app_store"
     payload = webhook(user.id, "EXPIRATION", environment="SANDBOX", store="APP_STORE")
     assert (await deliver(client, payload)).status_code == 200
     assert user.subscription_status == "canceled"
+    assert user.subscription_provider is None
+    assert "status='canceled'" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/api/billing/sync", "/api/billing/checkout"])
+async def test_expired_production_purchase_logs_sandbox_mismatch(
+    client, test_user, provider, monkeypatch, caplog, path
+):
+    user, headers = test_user
+    monkeypatch.setattr(settings, "REVENUECAT_SANDBOX_USER_IDS", {user.id})
+    provider.payload = customer_info(active=False)
+    subscriber = provider.payload["subscriber"]
+    subscriber["subscriptions"]["monthly"]["store"] = "stripe"
+    subscriber["management_url"] = "https://example.com/private-customer-link"
+    response = await client.post(path, headers=headers, json={"plan": "monthly"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "RevenueCat synchronization failed"
+    assert "[revenuecat.entitlement_mismatch]" in caplog.text
+    assert "expected='APPLE_SANDBOX'" in caplog.text
+    assert "subscription_sandbox=False" in caplog.text
+    assert "store='stripe'" in caplog.text
+    assert "expired=True" in caplog.text
+    assert "private-customer-link" not in caplog.text
+    assert "test-api-key" not in caplog.text
 
 
 @pytest.mark.parametrize("environment", ["SANDBOX", "PRODUCTION"])
 async def test_transfer_filters_each_account_by_environment(
-    client, test_user, admin_user, provider, monkeypatch, environment
+    client, test_user, admin_user, provider, monkeypatch, environment, caplog
 ):
+    caplog.set_level("INFO", logger="app.services.revenuecat_service")
     review, _ = test_user
     normal, _ = admin_user
     monkeypatch.setattr(settings, "REVENUECAT_SANDBOX_USER_IDS", {review.id})
@@ -361,6 +461,9 @@ async def test_transfer_filters_each_account_by_environment(
     )
     assert (await deliver(client, payload)).status_code == 200
     target, ignored = (review, normal) if sandbox else (normal, review)
+    assert "[revenuecat.webhook_filtered]" in caplog.text
+    assert "accepted=1" in caplog.text
+    assert "skipped=1" in caplog.text
     assert target.subscription_status == "active"
     assert ignored.revenuecat_synced_at is None
     assert len(provider.requests) == 1
@@ -402,7 +505,7 @@ async def test_missing_expiration_field_is_not_treated_as_lifetime(client, test_
 
 @pytest.mark.parametrize("status", [401, 429, 500])
 async def test_provider_failure_rolls_back_and_allows_retry(
-    client, db_session, test_user, provider, status
+    client, db_session, test_user, provider, status, caplog
 ):
     user, _ = test_user
     user.subscription_status = "active"
@@ -410,6 +513,9 @@ async def test_provider_failure_rolls_back_and_allows_retry(
     payload = webhook(user.id)
     provider.status = status
     assert (await deliver(client, payload)).status_code == 503
+    assert "[revenuecat.request_failed]" in caplog.text
+    assert f"http_status={status}" in caplog.text
+    assert "operation='customer_info'" in caplog.text
     await db_session.refresh(user)
     assert user.subscription_status == "active"
     assert await db_session.get(RevenueCatWebhookReceipt, "event-1") is None
@@ -417,10 +523,13 @@ async def test_provider_failure_rolls_back_and_allows_retry(
     assert (await deliver(client, payload)).status_code == 200
 
 
-async def test_timeout_does_not_acknowledge_event(client, db_session, test_user, provider):
+async def test_timeout_does_not_acknowledge_event(client, db_session, test_user, provider, caplog):
     user, _ = test_user
-    provider.responses = [httpx.ReadTimeout("provider timeout")]
+    provider.responses = [httpx.ReadTimeout("private@example.com test-api-key")]
     assert (await deliver(client, webhook(user.id))).status_code == 503
+    assert "error='ReadTimeout'" in caplog.text
+    assert "private@example.com" not in caplog.text
+    assert "test-api-key" not in caplog.text
     assert await db_session.get(RevenueCatWebhookReceipt, "event-1") is None
 
 
@@ -447,6 +556,7 @@ async def test_transfer_refreshes_both_accounts_atomically(
     source, _ = test_user
     destination, _ = admin_user
     source.subscription_status = "active"
+    source.subscription_provider = "apple"
     await db_session.commit()
     payload = webhook(
         destination.id,
@@ -457,10 +567,13 @@ async def test_transfer_refreshes_both_accounts_atomically(
     free = customer_info()
     free["subscriber"]["entitlements"] = {}
     responses = {source.id: free, destination.id: customer_info()}
+    responses[destination.id]["subscriber"]["subscriptions"]["monthly"]["store"] = "app_store"
     provider.responses = [responses[user_id] for user_id in sorted(responses)]
     assert (await deliver(client, payload)).status_code == 200
     assert source.subscription_status == "none"
+    assert source.subscription_provider is None
     assert destination.subscription_status == "active"
+    assert destination.subscription_provider == "apple"
 
 
 async def test_transfer_failure_rolls_back_all_accounts(
@@ -489,11 +602,13 @@ async def test_transfer_failure_rolls_back_all_accounts(
 
 async def test_older_snapshot_cannot_overwrite_newer_one(client, test_user, provider):
     user, headers = test_user
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "stripe"
     assert (await deliver(client, webhook(user.id))).status_code == 200
     provider.payload["request_date_ms"] -= 10_000
     provider.payload["subscriber"]["entitlements"] = {}
     assert (await client.post("/api/billing/sync", headers=headers)).status_code == 200
     assert user.subscription_status == "active"
+    assert user.subscription_provider == "stripe"
 
 
 @pytest.mark.parametrize("subscription_status", ["active", "trialing"])
@@ -534,6 +649,8 @@ async def test_sync_failure_preserves_confirmed_access_snapshot(
     ends_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
     synced_at = ends_at - timedelta(days=1)
     user.subscription_status = subscription_status
+    previous_provider = "apple" if is_subscribed(user, True) else None
+    user.subscription_provider = previous_provider
     user.subscription_ends_at = ends_at
     user.revenuecat_synced_at = synced_at
     user.cancel_at_period_end = True
@@ -549,6 +666,7 @@ async def test_sync_failure_preserves_confirmed_access_snapshot(
     assert user.subscription_status == subscription_status
     assert user.subscription_ends_at == ends_at
     assert user.revenuecat_synced_at == synced_at
+    assert user.subscription_provider == previous_provider
     assert user.cancel_at_period_end is True
     assert user.monthly_tokens_limit == 321
     assert is_subscribed(user, True) == (subscription_status in ("active", "trialing"))
@@ -626,9 +744,11 @@ async def test_sync_fails_closed_when_stripe_is_unavailable_unless_already_premi
     user.stripe_customer_id = "cus_owner"
     await db_session.commit()
     stripe_provider.list_subscriptions.side_effect = stripe.APIConnectionError("offline")
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "stripe"
     response = await client.post("/api/billing/sync", headers=headers)
     assert response.status_code == 200
     assert response.json()["purchase_allowed"] is False
+    assert user.subscription_provider == "stripe"
     stripe_provider.list_subscriptions.assert_not_called()
 
     provider.payload = customer_info(active=False)
@@ -637,6 +757,7 @@ async def test_sync_fails_closed_when_stripe_is_unavailable_unless_already_premi
     assert response.json()["detail"] == "billing_verification_unavailable"
     await db_session.refresh(user)
     assert user.subscription_status == "canceled"
+    assert user.subscription_provider is None
 
 
 async def test_admin_import_uses_persisted_stripe_subscription(
@@ -647,9 +768,11 @@ async def test_admin_import_uses_persisted_stripe_subscription(
     user.stripe_subscription_id = "sub_existing"
     await db_session.commit()
     url = f"/api/billing/revenuecat/sync/{user.id}"
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "app_store"
     assert (await client.post(url, headers=headers, json={})).status_code == 403
     response = await client.post(url, headers=admin_headers, json={"import_stripe": True})
     assert response.status_code == 200
+    assert response.json()["subscription_provider"] == "apple"
     request = provider.requests[0]
     assert request.method == "POST"
     assert request.url == "https://api.revenuecat.com/v1/receipts"
@@ -683,6 +806,7 @@ async def test_stripe_events_cannot_overwrite_revenuecat_access(
     user.stripe_customer_id = "cus_test"
     user.stripe_subscription_id = "sub_current"
     user.subscription_status = "active"
+    user.subscription_provider = "apple"
     await db_session.commit()
     event = {
         "id": "evt_test",
@@ -693,6 +817,7 @@ async def test_stripe_events_cannot_overwrite_revenuecat_access(
         response = await client.post("/api/billing/webhook", content=b"{}")
     assert response.status_code == 200
     assert user.subscription_status == "active"
+    assert user.subscription_provider == "apple"
 
 
 async def test_stripe_checkout_keeps_identifiers_and_trial_without_overwriting_access(
@@ -701,6 +826,7 @@ async def test_stripe_checkout_keeps_identifiers_and_trial_without_overwriting_a
     user, _ = test_user
     user.stripe_customer_id = "cus_test"
     user.subscription_status = "active"
+    user.subscription_provider = "apple"
     user.monthly_tokens_limit = 321
     await db_session.commit()
     event = {
@@ -717,14 +843,16 @@ async def test_stripe_checkout_keeps_identifiers_and_trial_without_overwriting_a
     assert response.status_code == 200
     assert user.subscription_status == "active"
     assert user.stripe_subscription_id == "sub_trial"
+    assert user.subscription_provider == "apple"
     assert user.trial_used is True
     assert user.monthly_tokens_limit == 321
 
 
 async def test_checkout_checks_revenuecat_before_creating_subscription(
-    client, test_user, db_session
+    client, test_user, db_session, provider
 ):
     user, headers = test_user
+    provider.payload["subscriber"]["subscriptions"]["monthly"]["store"] = "app_store"
     assert user.subscription_status == "none"
     with patch("stripe.checkout.Session.create_async") as create_session:
         response = await client.post(
@@ -734,6 +862,7 @@ async def test_checkout_checks_revenuecat_before_creating_subscription(
     assert response.json()["detail"] == "subscription_already_active"
     await db_session.refresh(user)
     assert user.subscription_status == "active"
+    assert user.subscription_provider == "apple"
     assert (await client.get("/api/auth/me", headers=headers)).json()[
         "subscription_status"
     ] == "active"
@@ -803,6 +932,8 @@ async def test_portal_uses_revenuecat_management_link(
 ):
     user, headers = test_user
     user.stripe_customer_id = stripe_customer_id
+    user.subscription_status = "active"
+    user.subscription_provider = "stripe"
     await db_session.commit()
     provider.payload["subscriber"][
         "management_url"
@@ -811,6 +942,7 @@ async def test_portal_uses_revenuecat_management_link(
         response = await client.post("/api/billing/portal", headers=headers)
     assert response.status_code == 200
     assert response.json()["url"] == provider.payload["subscriber"]["management_url"]
+    assert user.subscription_provider == "stripe"
     portal.assert_not_called()
 
 

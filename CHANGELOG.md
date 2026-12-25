@@ -4,6 +4,56 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.85] - 2026-12-24
+
+### Added
+
+- Settings shows whether Apple or Stripe manages the current Premium subscription when confirmed. Profile and billing sync responses expose the nullable `subscription_provider` field (migration `0067`).
+
+## [1.14.80] - 2026-12-23
+
+### Added
+
+- Added Apple’s Smart App Banner to the FreeLingo Cloud landing page and dashboard so Safari users on iPhone and iPad can open Lingu or find it on the App Store.
+
+### Changed
+
+- Updated Lingu’s 3D artwork across the web app, the project site, the README and social sharing previews.
+- Refreshed the favicons and the Apple Home Screen icon.
+
+### Fixed
+
+- The web app manifest now lists dedicated 192 × 192 and 512 × 512 installation icons with their correct dimensions.
+
+## [1.14.75] - 2026-12-21
+
+### Added
+
+- Added an Apps section to the landing page with an App Store link for Lingu and an announcement that Android support is coming soon.
+- Added backend logs for RevenueCat subscription status changes, purchase checks, and mismatches between production and Apple Sandbox.
+
+### Changed
+
+- Updated the Privacy Policy.
+
+### Fixed
+
+- The admin health check now correctly reports local Whisper as healthy once the model is ready.
+- New and regenerated multiple-choice and listening exercises in lessons now shuffle answer options to prevent predictable answers.
+- The Chinese placement test now distributes correct answers across all four positions.
+
+## [1.14.70] - 2026-12-19
+
+### Fixed
+
+- Words saved from lesson explanations and exercise questions now stay in the lesson's study plan, even when you switch languages in another tab.
+- End-of-level tests now give every question equal weight and only flag weak areas covered by the test. Empty submissions no longer mark the test as completed.
+
+### Security
+
+- Updated Vite and Rolldown to prevent remote code execution on network-exposed Vite development servers (CVE-2026-140097).
+- Updated both `semver` release lines used by frontend tooling to prevent excessive CPU usage when parsing crafted version ranges (CVE-2026-137201).
+
 ## [1.14.65] - 2026-12-18
 
 ### Added

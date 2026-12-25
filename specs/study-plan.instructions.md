@@ -232,6 +232,11 @@ database transaction succeeds, only for the first completion.
 
 ## Exercise evaluation
 
+The backend shuffles the answer options of each `multiple_choice` and `listening` exercise once
+after generation or regeneration. The exercise row and `lesson.content.exercises` store the same
+order. Reloads and reviews preserve it, and scoring uses the answer text. Other exercise types
+retain their original order for grading criteria and pronunciation hints.
+
 Multiple-choice answers are deterministic. Fill-blank can use normalized/LLM evaluation.
 Free-write and pronunciation use LLM-backed evaluation with unavailable fallbacks defined by the
 Lesson/API contracts. Usable free-write corrections persist for reload and review.
@@ -384,6 +389,11 @@ and its follow-up refreshes are pending, the shared full-page loading explains t
 saved and the next lesson prepared. After first completion it refreshes `/today`, can show day-complete
 state, refreshes freemium status, and may trigger the review prompt when the next returned lesson belongs
 to another unit or the plan is exhausted.
+
+During a lesson and in completed-lesson review, saving a word from the explanation or an exercise
+question sends the displayed lesson's `id` as `lesson_id` and the selected passage as `context` to
+`/api/flashcards/from-word`. The lesson's plan owns the card even if the learner switches languages
+elsewhere. Saving vocabulary leaves lesson completion and exercise progress unchanged.
 
 My Plan loads its curriculum separately, distinguishing loading, failure, and a successful empty
 collection. The unit count is unset during loading or failure. HTTP/transport errors show a localized
